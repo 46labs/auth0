@@ -121,14 +121,42 @@ func (s *Server) exchangeThroughAction(w http.ResponseWriter, r *http.Request, a
 		http.Error(w, "Token generation failed", http.StatusInternalServerError)
 		return
 	}
+	// Auth0 issues a refresh token for the user, as for any sign-in, when the
+	// exchange asks for offline_access; bound to the exchange's DPoP key.
+	scope := grantedScope(r.FormValue("scope"))
+	var refreshToken string
+	connection := ""
+	if len(user.Identities) > 0 {
+		connection = user.Identities[0].Connection
+	}
+	if hasScope(scope, "offline_access") {
+		refreshToken = s.newRefreshToken()
+		s.mu.Lock()
+		s.refreshTokens[refreshToken] = &refreshTokenState{
+			UserID:         user.ID,
+			OrgID:          orgID,
+			ClientID:       clientID,
+			IncludeIDToken: hasScope(scope, "openid"),
+			Audience:       audience,
+			Scope:          scope,
+			Connection:     connection,
+			Family:         refreshToken,
+			DPoPJKT:        grant.jkt,
+		}
+		s.mu.Unlock()
+	}
 	s.emitExchangeLog(r, "secte", "Successful token exchange", sub, orgID, audience, out.actor)
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	response := map[string]any{
 		"access_token":      signed,
 		"issued_token_type": accessTokenType,
 		"token_type":        tokenType,
 		"expires_in":        3600,
-	})
+	}
+	if refreshToken != "" {
+		response["refresh_token"] = refreshToken
+	}
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 // exchangeSubjectLocked applies the checks Auth0 makes on what the Action set:

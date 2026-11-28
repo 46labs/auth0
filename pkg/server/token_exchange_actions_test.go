@@ -255,3 +255,34 @@ func TestExchangeAction_UndeclaredDependencyFails(t *testing.T) {
 		t.Fatalf("got %d %v, want the require to fail", st, out)
 	}
 }
+
+// An exchange that asks for offline_access gets a refresh token for the
+// user, as Auth0 issues one for any sign-in; it refreshes as that user. One
+// that does not ask gets none.
+func TestExchangeAction_RefreshToken(t *testing.T) {
+	srv, ts := actionExchangeServer(t)
+	st, out := actionExchange(t, srv, ts, adminSubject(t, srv), url.Values{"target_user": {"email|member"}, "target_org": {"org_1"}, "scope": {"openid offline_access"}})
+	if st != 200 {
+		t.Fatalf("exchange: %d %v", st, out)
+	}
+	rt, _ := out["refresh_token"].(string)
+	if rt == "" {
+		t.Fatalf("no refresh token: %v", out)
+	}
+	resp, err := ts.Client().PostForm(ts.URL+"/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {rt}, "client_id": {"spa_app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var refreshed map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&refreshed)
+	if resp.StatusCode != 200 {
+		t.Fatalf("refresh: %d %v", resp.StatusCode, refreshed)
+	}
+	if c := claims(t, refreshed["access_token"]); c["sub"] != "email|member" {
+		t.Fatalf("refreshed as %v", c["sub"])
+	}
+	if st, out := actionExchange(t, srv, ts, adminSubject(t, srv), url.Values{"target_user": {"email|member"}, "target_org": {"org_1"}, "scope": {"openid"}}); st != 200 || out["refresh_token"] != nil {
+		t.Fatalf("without offline_access: %d %v", st, out)
+	}
+}
