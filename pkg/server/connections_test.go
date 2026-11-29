@@ -487,3 +487,79 @@ func TestConnectionEnabledClientsOmitsNextWhenComplete(t *testing.T) {
 		t.Fatalf("a complete page must not advertise a continuation: %s", rec.Body.String())
 	}
 }
+
+// Auth0 gives every connection an id. One seeded from config without one gets
+// its own, as one created through the Management API does; two such would
+// otherwise share the empty key and one would vanish.
+func TestSeededConnectionsWithoutIDsGetTheirOwn(t *testing.T) {
+	_, ts := setupTestServerWith(t, func(cfg *config.Config) {
+		cfg.Connections = append(cfg.Connections,
+			config.Connection{Name: "email-a", Strategy: "email"},
+			config.Connection{Name: "sms-b", Strategy: "sms"},
+		)
+	})
+	t.Cleanup(ts.Close)
+	m, err := management.New(ts.URL, management.WithStaticToken("mock_token"), management.WithInsecure())
+	if err != nil {
+		t.Fatalf("management.New: %v", err)
+	}
+
+	list, err := m.Connection.List(context.Background())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	ids := map[string]string{}
+	for _, c := range list.Connections {
+		ids[c.GetName()] = c.GetID()
+	}
+	for _, name := range []string{"email-a", "sms-b"} {
+		id := ids[name]
+		if !strings.HasPrefix(id, "con_") {
+			t.Fatalf("%s seeded without an id has id %q", name, id)
+		}
+		got, err := m.Connection.Read(context.Background(), id)
+		if err != nil || got.GetName() != name {
+			t.Fatalf("Read %s by its id: %v %+v", name, err, got)
+		}
+	}
+	if ids["email-a"] == ids["sms-b"] {
+		t.Fatalf("both seeded connections have id %q", ids["email-a"])
+	}
+}
+
+// Two connections declared with one id is a config mistake: refused at start,
+// not resolved by one silently replacing the other.
+func TestSeededConnectionsWithOneIDRefused(t *testing.T) {
+	cfg := &config.Config{
+		Issuer: "http://localhost:4646/",
+		Connections: []config.Connection{
+			{ID: "con_x", Name: "a", Strategy: "email"},
+			{ID: "con_x", Name: "b", Strategy: "sms"},
+		},
+	}
+	if _, err := New(cfg); err == nil || !strings.Contains(err.Error(), "con_x") {
+		t.Fatalf("New with a repeated connection id: %v", err)
+	}
+}
+
+// The generated id is the server's: the caller's config is left as given, and
+// an organization the connection names is paired with it under that id.
+func TestSeededConnectionIDLeavesConfigAndPairsOrganizations(t *testing.T) {
+	var cfg *config.Config
+	srv, ts := setupTestServerWith(t, func(c *config.Config) {
+		c.Connections = append(c.Connections, config.Connection{Name: "email-org", Strategy: "email", Organizations: []string{"org_test"}})
+		cfg = c
+	})
+	t.Cleanup(ts.Close)
+	if id := cfg.Connections[len(cfg.Connections)-1].ID; id != "" {
+		t.Fatalf("the caller's config was given id %q", id)
+	}
+	srv.mu.RLock()
+	defer srv.mu.RUnlock()
+	for _, oc := range srv.orgConnections["org_test"] {
+		if c, ok := srv.connections[oc.ConnectionID]; ok && c.Name == "email-org" {
+			return
+		}
+	}
+	t.Fatalf("org_test not paired with email-org: %+v", srv.orgConnections["org_test"])
+}
