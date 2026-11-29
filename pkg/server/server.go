@@ -186,8 +186,17 @@ func New(cfg *config.Config) (*Server, error) {
 	}
 
 	connections := make(map[string]*config.Connection)
+	seeded := make([]config.Connection, 0, len(cfg.Connections))
 	for i := range cfg.Connections {
-		connections[cfg.Connections[i].ID] = &cfg.Connections[i]
+		c := cfg.Connections[i].Clone()
+		if c.ID == "" {
+			c.ID = "con_" + randomID()
+		}
+		if _, dup := connections[c.ID]; dup {
+			return nil, fmt.Errorf("connections: id %s declared twice", c.ID)
+		}
+		connections[c.ID] = c
+		seeded = append(seeded, *c)
 	}
 
 	members := make(map[string][]config.OrganizationMember)
@@ -214,7 +223,7 @@ func New(cfg *config.Config) (*Server, error) {
 		return nil, err
 	}
 
-	orgConnections := buildOrgConnections(cfg)
+	orgConnections := buildOrgConnections(cfg.OrganizationConnections, seeded)
 
 	dpop, err := newDPoPValidator(&key.private.PublicKey)
 	if err != nil {
@@ -262,7 +271,7 @@ func New(cfg *config.Config) (*Server, error) {
 // buildOrgConnections seeds the enabled_connections pairings from each
 // connection's Organizations list. An explicit OrganizationConnections entry
 // wins over a derived pairing for the same pair.
-func buildOrgConnections(cfg *config.Config) map[string][]config.OrganizationConnection {
+func buildOrgConnections(declaredPairs []config.DeclaredOrganizationConnection, conns []config.Connection) map[string][]config.OrganizationConnection {
 	out := make(map[string][]config.OrganizationConnection)
 
 	enabled := func(orgID, connID string) bool {
@@ -274,7 +283,7 @@ func buildOrgConnections(cfg *config.Config) map[string][]config.OrganizationCon
 		return false
 	}
 
-	for _, declared := range cfg.OrganizationConnections {
+	for _, declared := range declaredPairs {
 		if declared.OrgID == "" || declared.ConnectionID == "" ||
 			enabled(declared.OrgID, declared.ConnectionID) {
 			continue
@@ -283,7 +292,7 @@ func buildOrgConnections(cfg *config.Config) map[string][]config.OrganizationCon
 		out[oc.OrgID] = append(out[oc.OrgID], oc)
 	}
 
-	for _, conn := range cfg.Connections {
+	for _, conn := range conns {
 		for _, orgID := range conn.Organizations {
 			if enabled(orgID, conn.ID) {
 				continue
@@ -358,6 +367,10 @@ func (s *Server) Start() error {
 // generateID mints an opaque identifier. Unpadded: real Auth0 ids carry no
 // "==" tail, and these land in URL paths and query strings.
 func (s *Server) generateID() string {
+	return randomID()
+}
+
+func randomID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
