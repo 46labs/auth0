@@ -629,6 +629,8 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	var refreshToken string
 	if hasScope(requestedScope, "offline_access") {
 		refreshToken = s.newRefreshToken()
+		// The grant is recorded before the lock: grantFor takes it.
+		consent := s.grantFor(user.ID, clientID, audience, requestedScope)
 		s.mu.Lock()
 		s.refreshTokens[refreshToken] = &refreshTokenState{
 			UserID:         user.ID,
@@ -640,6 +642,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			SessionID:      claimed.SessionID,
 			Connection:     claimed.Connection,
 			Family:         refreshToken,
+			Grant:          consent,
 			DPoPJKT:        grant.jkt,
 		}
 		s.mu.Unlock()

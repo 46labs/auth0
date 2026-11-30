@@ -166,4 +166,39 @@ func TestRedirectActions_ConnectFlow(t *testing.T) {
 	check(out["access_token"], "c1")
 	refreshed := token(url.Values{"grant_type": {"refresh_token"}, "client_id": {doc}, "refresh_token": {out["refresh_token"].(string)}})
 	check(refreshed["access_token"], "refreshed")
+
+	// The sign-in left a user grant; deleting it revokes the refresh token.
+	sub, _ := sent["sub"].(string)
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v2/grants?"+url.Values{"user_id": {sub}, "client_id": {doc}, "audience": {aud}, "include_totals": {"true"}}.Encode(), nil)
+	req.Header.Set("Authorization", "Bearer mgmt")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Grants []struct {
+			ID       string `json:"id"`
+			ClientID string `json:"clientID"`
+		} `json:"grants"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&list)
+	_ = resp.Body.Close()
+	if len(list.Grants) != 1 || list.Grants[0].ClientID != reg["client_id"] {
+		t.Fatalf("grants = %+v", list)
+	}
+	if st, _ := m.do("DELETE", "/api/v2/grants/"+list.Grants[0].ID, nil); st != http.StatusNoContent {
+		t.Fatalf("delete grant: %d", st)
+	}
+	live, ok := refreshed["refresh_token"].(string)
+	if !ok {
+		live = out["refresh_token"].(string)
+	}
+	resp, err = http.PostForm(ts.URL+"/oauth/token", url.Values{"grant_type": {"refresh_token"}, "client_id": {doc}, "refresh_token": {live}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatal("a refresh token outlived its grant")
+	}
 }

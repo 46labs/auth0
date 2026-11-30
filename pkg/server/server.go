@@ -71,6 +71,9 @@ type refreshTokenState struct {
 	// DPoPJKT is the thumbprint of the DPoP key the token is bound to; a
 	// refresh needs a proof made with it.
 	DPoPJKT string
+	// Grant is the user grant the token was issued under, for a third-party
+	// client: deleting the grant revokes it.
+	Grant string
 }
 
 // retiredRefreshToken is a refresh token that a rotation replaced.
@@ -130,6 +133,7 @@ type Server struct {
 	pending       map[string]string
 	authCodes     map[string]*authCode
 	continuations map[string]*continuation
+	userGrants    map[string]*userGrant
 	refreshTokens map[string]*refreshTokenState
 	// retiredRefreshTokens are the tokens rotations replaced, for reuse detection.
 	retiredRefreshTokens map[string]*retiredRefreshToken
@@ -245,6 +249,7 @@ func New(cfg *config.Config) (*Server, error) {
 		pending:              make(map[string]string),
 		authCodes:            make(map[string]*authCode),
 		continuations:        make(map[string]*continuation),
+		userGrants:           make(map[string]*userGrant),
 		actions:              newActionStore(),
 		teps:                 &tokenExchangeProfiles{profiles: map[string]*tokenExchangeProfile{}},
 		refreshTokens:        make(map[string]*refreshTokenState),
@@ -351,6 +356,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v2/users-by-email", s.handleUsersByEmail)
 	mux.HandleFunc("/api/v2/clients", s.handleClients)
 	mux.HandleFunc("/api/v2/client-grants", s.handleClientGrants)
+	mux.HandleFunc("/api/v2/grants", s.handleUserGrants)
+	mux.HandleFunc("/api/v2/grants/", s.handleUserGrant)
 	mux.HandleFunc("/api/v2/client-grants/", s.handleClientGrant)
 	mux.HandleFunc("/api/v2/clients/", s.handleClient)
 	mux.HandleFunc("/api/v2/roles", s.handleRoles)
