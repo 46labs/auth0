@@ -197,6 +197,12 @@ func (s *Server) lookupClient(clientID string) *config.Client {
 	if c, ok := s.clients[clientID]; ok {
 		return c.Clone()
 	}
+	// A client registered from its metadata document goes by the URL.
+	for _, c := range s.clients {
+		if c.ExternalClientID != "" && c.ExternalClientID == clientID {
+			return c.Clone()
+		}
+	}
 	return nil
 }
 
@@ -236,4 +242,18 @@ func (s *Server) applyCredentialsExchange(client *config.Client, accessClaims jw
 		}
 		accessClaims[ns+name] = value
 	}
+}
+
+// clientLocked is the client clientID names, by its id or its metadata
+// document URL; the caller holds s.mu.
+func (s *Server) clientLocked(clientID string) *config.Client {
+	if c, ok := s.clients[clientID]; ok {
+		return c
+	}
+	for _, c := range s.clients {
+		if c.ExternalClientID != "" && c.ExternalClientID == clientID {
+			return c
+		}
+	}
+	return nil
 }

@@ -32,7 +32,7 @@ func (s *Server) claimRefreshToken(token, clientID string, now time.Time) (state
 	if state.ClientID != "" && clientID != state.ClientID {
 		return nil, release, wrongClientRefreshTokenError, http.StatusBadRequest
 	}
-	client := s.clients[state.ClientID]
+	client := s.clientLocked(state.ClientID)
 	if !live && !s.reusableWithinLeeway(token, retired, client, now) {
 		s.revokeRefreshTokenFamily(state.Family)
 		return nil, release, unknownRefreshTokenError, http.StatusForbidden
@@ -60,7 +60,7 @@ func (s *Server) rotateRefreshToken(token string, state *refreshTokenState) (str
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	client := s.clients[state.ClientID]
+	client := s.clientLocked(state.ClientID)
 	if !client.RotatesRefreshTokens() {
 		return "", "", 0
 	}

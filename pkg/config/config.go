@@ -1,6 +1,9 @@
 package config
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // AppMetadata mirrors Auth0's user.app_metadata — an open map, not a typed
 // struct. Two keys have first-class meaning to the mock's JWT wiring
@@ -271,7 +274,16 @@ type API struct {
 	// ProofOfPossession is the API's sender constraining, as Auth0's
 	// resource server proof_of_possession.
 	ProofOfPossession *ProofOfPossession `json:"proof_of_possession,omitempty" yaml:"proof_of_possession,omitempty" mapstructure:"proof_of_possession"`
+	// TokenDialect is Auth0's token_dialect: "rfc9068_profile" (or
+	// "rfc9068_profile_authz") signs access tokens with typ at+jwt and a
+	// client_id claim, as RFC 9068 has them. Empty is Auth0's default.
+	TokenDialect string `json:"token_dialect,omitempty" yaml:"token_dialect,omitempty" mapstructure:"token_dialect"`
+	// TokenLifetime is the access token lifetime in seconds; zero is an hour.
+	TokenLifetime int `json:"token_lifetime,omitempty" yaml:"token_lifetime,omitempty" mapstructure:"token_lifetime"`
 }
+
+// RFC9068 reports whether the API issues RFC 9068 access tokens.
+func (a API) RFC9068() bool { return strings.HasPrefix(a.TokenDialect, "rfc9068_profile") }
 
 // ProofOfPossession is a resource server's sender constraining: with the
 // "dpop" mechanism a token request's DPoP proof binds the tokens to its key,
