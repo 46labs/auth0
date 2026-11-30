@@ -187,7 +187,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Auth0 refuses an audience no API on the tenant has.
-		if aud := r.URL.Query().Get("audience"); aud != "" && !s.knownAudience(aud) {
+		if aud := requestedAudience(r.URL.Query()); aud != "" && !s.knownAudience(aud) {
 			s.redirectAuthorizeError(w, r, "access_denied", "Service not found: "+aud)
 			return
 		}
@@ -290,7 +290,6 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			code := s.generateID()
 			state := &authCode{
 				User:          *user,
 				CodeChallenge: params.Get("code_challenge"),
@@ -306,19 +305,18 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 			}
 
 			s.mu.Lock()
-			s.authCodes[code] = state
 			delete(s.pending, sessionID)
 			s.recordLoginLocked(user.ID, identifier, resolved)
 			s.mu.Unlock()
 
-			query := redirectURL.Query()
-			query.Set("code", code)
-			if st := params.Get("state"); st != "" {
-				query.Set("state", st)
+			// Redirect Actions run now, before the code exists; the claims
+			// they set start from the tokens this login would get.
+			now := time.Now()
+			fc := flowClaims{
+				id:     s.idTokenClaims(user, state.ClientID, orgID, now),
+				access: s.accessTokenClaims(user, state.ClientID, s.authorizeAudience(originalQuery), state.Scope, orgID, now),
 			}
-			redirectURL.RawQuery = query.Encode()
-
-			http.Redirect(w, r, redirectURL.String(), http.StatusFound)
+			s.authorizeActions(w, r, params, state, 0, fc, "")
 			return
 		}
 
@@ -398,7 +396,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		s.applyCredentialsExchange(client, accessClaims)
 		tokenType := grant.tokenType(accessClaims)
 
-		accessTokenString, err := s.SignToken(accessClaims)
+		accessTokenString, err := s.signAccess(audience, accessClaims)
 		if err != nil {
 			http.Error(w, "Token generation failed", 500)
 			return
@@ -485,7 +483,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		accessTokenString, err := s.SignToken(accessClaims)
+		accessTokenString, err := s.signAccess(audience, accessClaims)
 		if err != nil {
 			http.Error(w, "Token generation failed", 500)
 			return
@@ -604,7 +602,11 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	if claimed.SessionID != "" {
 		idClaims["sid"] = claimed.SessionID
 	}
-	allowed := s.postLogin(w, r, &user, clientID, orgID, claimed.Query, "oidc-basic-profile", claimed.SessionID, claimed.Connection, nil, idClaims, accessClaims)
+	// What the redirect Actions set during /authorize; they do not run again.
+	maps.Copy(accessClaims, claimed.ActionAccessClaims)
+	maps.Copy(idClaims, claimed.ActionIDClaims)
+	allowed := s.postLogin(w, r, &user, clientID, orgID, claimed.Query, "oidc-basic-profile", claimed.SessionID, claimed.Connection, nil, idClaims, accessClaims,
+		func(req *postLoginRequest) { req.Ran = claimed.ActionsRan })
 	s.emitPendingLogin(claimed.LoginLog, allowed)
 	if !allowed {
 		return
@@ -617,7 +619,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessTokenString, err := s.SignToken(accessClaims)
+	accessTokenString, err := s.signAccess(audience, accessClaims)
 	if err != nil {
 		http.Error(w, "Token generation failed", 500)
 		return
@@ -841,14 +843,23 @@ func (s *Server) accessAudience(audience, scope string) any {
 // issued to clientID. Auth0 names the client in azp.
 func (s *Server) accessTokenClaims(user *config.User, clientID, audience, scope, orgID string, now time.Time) jwt.MapClaims {
 	granted := grantedScope(scope)
+	lifetime := time.Hour
+	a := s.api(audience)
+	if a != nil && a.TokenLifetime > 0 {
+		lifetime = time.Duration(a.TokenLifetime) * time.Second
+	}
 	claims := jwt.MapClaims{
 		"sub":   user.ID,
 		"azp":   clientID,
 		"iss":   s.cfg.Issuer,
 		"aud":   s.accessAudience(audience, granted),
-		"exp":   now.Add(time.Hour).Unix(),
+		"exp":   now.Add(lifetime).Unix(),
 		"iat":   now.Unix(),
 		"scope": granted,
+	}
+	if a != nil && a.RFC9068() {
+		claims["client_id"] = clientID
+		claims["jti"] = s.generateID()
 	}
 	s.addOrgClaims(claims, user, orgID)
 	return claims
@@ -892,24 +903,47 @@ func writeOAuthJSON(w http.ResponseWriter, status int, body any) {
 
 // knownAudience reports whether the tenant has an API with this identifier.
 func (s *Server) knownAudience(aud string) bool {
-	if aud == s.cfg.Audience {
-		return true
-	}
-	for _, a := range s.cfg.APIs {
-		if a.Identifier == aud {
-			return true
-		}
-	}
-	return false
+	return aud == s.cfg.Audience || s.api(aud) != nil
 }
 
 // authorizeAudience is the API an authorize request asked for, else the default.
 func (s *Server) authorizeAudience(rawQuery string) string {
 	q, _ := url.ParseQuery(rawQuery)
-	if aud := q.Get("audience"); aud != "" && s.knownAudience(aud) {
+	if aud := requestedAudience(q); aud != "" && s.knownAudience(aud) {
 		return aud
 	}
 	return s.cfg.Audience
+}
+
+// requestedAudience is the audience parameter, else RFC 8707's resource, as
+// Auth0's resource parameter compatibility profile reads it. A resource
+// differing from an API's identifier only by a trailing slash names it.
+func requestedAudience(q url.Values) string {
+	if aud := q.Get("audience"); aud != "" {
+		return aud
+	}
+	return q.Get("resource")
+}
+
+// api is the tenant API with this identifier, or nil.
+func (s *Server) api(aud string) *config.API {
+	for i := range s.cfg.APIs {
+		if s.cfg.APIs[i].Identifier == aud || s.cfg.APIs[i].Identifier == strings.TrimSuffix(aud, "/") {
+			return &s.cfg.APIs[i]
+		}
+	}
+	return nil
+}
+
+// signAccess signs an access token for audience: typ at+jwt for an API with
+// the RFC 9068 dialect.
+func (s *Server) signAccess(audience string, claims jwt.MapClaims) (string, error) {
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	token.Header["kid"] = s.kid
+	if a := s.api(audience); a != nil && a.RFC9068() {
+		token.Header["typ"] = "at+jwt"
+	}
+	return token.SignedString(s.privateKey)
 }
 
 func writeOAuthError(w http.ResponseWriter, status int, code, description string) {

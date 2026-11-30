@@ -197,6 +197,12 @@ func (s *Server) lookupClient(clientID string) *config.Client {
 	if c, ok := s.clients[clientID]; ok {
 		return c.Clone()
 	}
+	// A client registered from its metadata document goes by the URL.
+	for _, c := range s.clients {
+		if c.ExternalClientID != "" && c.ExternalClientID == clientID {
+			return c.Clone()
+		}
+	}
 	return nil
 }
 

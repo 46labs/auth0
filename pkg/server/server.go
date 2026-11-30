@@ -42,6 +42,11 @@ type authCode struct {
 	// post-login Action has run: Auth0 logs a denied login as a failure. Nil
 	// for codes minted without the login UI.
 	LoginLog map[string]any
+	// ActionsRan are the redirect Actions that ran during /authorize, which
+	// the token endpoint does not run again; the claims they set ride here.
+	ActionsRan         map[string]bool
+	ActionAccessClaims jwt.MapClaims
+	ActionIDClaims     jwt.MapClaims
 }
 
 // refreshTokenState carries the bindings of the login that issued the token,
@@ -124,6 +129,7 @@ type Server struct {
 
 	pending       map[string]string
 	authCodes     map[string]*authCode
+	continuations map[string]*continuation
 	refreshTokens map[string]*refreshTokenState
 	// retiredRefreshTokens are the tokens rotations replaced, for reuse detection.
 	retiredRefreshTokens map[string]*retiredRefreshToken
@@ -238,6 +244,7 @@ func New(cfg *config.Config) (*Server, error) {
 		templates:            tmpl,
 		pending:              make(map[string]string),
 		authCodes:            make(map[string]*authCode),
+		continuations:        make(map[string]*continuation),
 		actions:              newActionStore(),
 		teps:                 &tokenExchangeProfiles{profiles: map[string]*tokenExchangeProfile{}},
 		refreshTokens:        make(map[string]*refreshTokenState),
@@ -313,6 +320,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/.well-known/openid-configuration", s.handleDiscovery)
 	mux.HandleFunc("/.well-known/jwks.json", s.handleJWKS)
 	mux.HandleFunc("/authorize", s.handleAuthorize)
+	mux.HandleFunc("/continue", s.handleContinue)
 	mux.HandleFunc("/oauth/device/code", s.handleDeviceAuthorization)
 	mux.HandleFunc("/oauth/token", s.handleToken)
 	mux.HandleFunc("/device", s.handleDeviceVerification)

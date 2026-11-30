@@ -52,6 +52,8 @@ type postLoginRequest struct {
 	// Actor and Metadata are a token exchange's, as its Action set them.
 	Actor    map[string]any
 	Metadata map[string]any
+	// Ran are Actions that already ran for this login, during /authorize.
+	Ran map[string]bool
 }
 
 // postLogin runs the declarative claims block and then every deployed
@@ -69,6 +71,9 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request, user *config.
 	for _, b := range s.actions.listBindings(TriggerPostLogin) {
 		if b.Action.DeployedVersion == nil {
 			continue // bound but not deployed: Auth0 skips it too
+		}
+		if req.Ran[b.Action.ID] {
+			continue
 		}
 		if err := s.runPostLoginAction(b, user, client, orgID, req, idClaims, accessClaims); err != nil {
 			var denied *errAccessDenied
@@ -216,7 +221,13 @@ func (s *Server) newActionAPI(vm *goja.Runtime, user *config.User, orgID string,
 	})
 	api := vm.NewObject()
 	_ = api.Set("idToken", claimSetter(idClaims))
-	_ = api.Set("accessToken", claimSetter(accessClaims))
+	at := claimSetter(accessClaims)
+	_ = at.Set("removeScope", func(scope string) {
+		if s, ok := accessClaims["scope"].(string); ok {
+			accessClaims["scope"] = strings.Join(slices.DeleteFunc(strings.Fields(s), func(x string) bool { return x == scope }), " ")
+		}
+	})
+	_ = api.Set("accessToken", at)
 	_ = api.Set("access", access)
 	_ = api.Set("user", userAPI)
 	_ = api.Set("roles", rolesAPI)
@@ -394,7 +405,13 @@ func (s *Server) buildEvent(a *Action, b *ActionBinding, user *config.User, clie
 			}
 			c["client_id"], c["name"] = id, ""
 		}
-		c["metadata"] = map[string]any{}
+		meta := map[string]any{}
+		if client != nil {
+			for k, v := range client.ClientMetadata {
+				meta[k] = v
+			}
+		}
+		c["metadata"] = meta
 	}
 	if auth, ok := ev["authorization"].(map[string]any); ok {
 		if _, has := auth["roles"]; !has {
@@ -413,7 +430,7 @@ func (s *Server) buildEvent(a *Action, b *ActionBinding, user *config.User, clie
 		"query": req.Query, "body": req.Body, "geoip": map[string]any{},
 	}
 	tx := map[string]any{
-		"protocol": req.Protocol, "requested_scopes": req.Scopes, "redirect_uri": req.RedirectURI,
+		"protocol": req.Protocol, "requested_scopes": req.Scopes, "target_scopes": req.Scopes, "redirect_uri": req.RedirectURI,
 		"login_hint": req.LoginHint, "ui_locales": []any{}, "locale": "en",
 	}
 	if req.Actor != nil {
