@@ -201,6 +201,7 @@ func (c *Client) Clone() *Client {
 		copy(out.GrantTypes, c.GrantTypes)
 	}
 	out.RefreshToken = c.RefreshToken.Clone()
+	out.IsFirstParty = clonePtr(c.IsFirstParty)
 	return &out
 }
 
