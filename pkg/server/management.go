@@ -965,6 +965,19 @@ func (s *Server) handleClient(w http.ResponseWriter, r *http.Request) {
 		s.rotateClientSecret(w, clientID)
 		return
 	}
+	// Manual registration of a client from its metadata document, the one
+	// Auth for MCP keeps when automatic registration is off.
+	if clientID == "cimd" && sub == "register" {
+		if r.Method == http.MethodOptions {
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeAuth0Error(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		s.registerCIMDClient(w, r)
+		return
+	}
 	if sub != "" {
 		if r.Method == http.MethodOptions {
 			return
@@ -1106,6 +1119,7 @@ func (s *Server) updateClient(w http.ResponseWriter, r *http.Request, clientID s
 		InitiateLoginURI *string            `json:"initiate_login_uri"`
 		ClientMetadata   *map[string]any    `json:"client_metadata"`
 		RefreshToken     *refreshTokenPatch `json:"refresh_token"`
+		LogoURI          *string            `json:"logo_uri"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&updates); err != nil {
 		s.mu.Unlock()
@@ -1165,6 +1179,9 @@ func (s *Server) updateClient(w http.ResponseWriter, r *http.Request, clientID s
 	}
 	if updates.RefreshToken != nil {
 		client.RefreshToken = updates.RefreshToken.apply(client.RefreshToken)
+	}
+	if updates.LogoURI != nil {
+		client.LogoURI = *updates.LogoURI
 	}
 	response := client.Clone()
 	s.mu.Unlock()

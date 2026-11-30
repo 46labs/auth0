@@ -230,6 +230,15 @@ type Client struct {
 	// RefreshToken is stored whole; rotation_type and leeway drive behaviour.
 	// Without it the client is non-rotating, as Auth0's default is.
 	RefreshToken *RefreshTokenConfig `json:"refresh_token,omitempty" yaml:"refresh_token,omitempty" mapstructure:"refresh_token"`
+	LogoURI      string              `json:"logo_uri,omitempty" yaml:"logo_uri,omitempty" mapstructure:"logo_uri"`
+	// IsFirstParty is nil for a seeded or created client (first party, as
+	// Auth0's default) and false for one registered from a metadata document.
+	IsFirstParty *bool `json:"is_first_party,omitempty" yaml:"is_first_party,omitempty" mapstructure:"is_first_party"`
+	// A client registered from a Client ID Metadata Document carries its URL,
+	// "cimd", and who registered it ("admin" through the Management API).
+	ExternalClientID          string `json:"external_client_id,omitempty" yaml:"external_client_id,omitempty" mapstructure:"external_client_id"`
+	ExternalMetadataType      string `json:"external_metadata_type,omitempty" yaml:"external_metadata_type,omitempty" mapstructure:"external_metadata_type"`
+	ExternalMetadataCreatedBy string `json:"external_metadata_created_by,omitempty" yaml:"external_metadata_created_by,omitempty" mapstructure:"external_metadata_created_by"`
 }
 
 // Refresh token rotation types, as Auth0 names them.

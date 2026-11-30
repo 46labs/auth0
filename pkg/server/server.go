@@ -343,6 +343,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v2/users-by-email", s.handleUsersByEmail)
 	mux.HandleFunc("/api/v2/clients", s.handleClients)
 	mux.HandleFunc("/api/v2/client-grants", s.handleClientGrants)
+	mux.HandleFunc("/api/v2/client-grants/", s.handleClientGrant)
 	mux.HandleFunc("/api/v2/clients/", s.handleClient)
 	mux.HandleFunc("/api/v2/roles", s.handleRoles)
 	mux.HandleFunc("/api/v2/roles/", s.handleRole)

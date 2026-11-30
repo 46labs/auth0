@@ -3,8 +3,11 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/46labs/auth0/pkg/config"
 )
 
 // clientGrant authorizes one client for one API. A machine credential that
@@ -16,6 +19,9 @@ type clientGrant struct {
 	ClientID string   `json:"client_id"`
 	Audience string   `json:"audience"`
 	Scope    []string `json:"scope"`
+	// SubjectType is "user" or "client" for an API whose application access
+	// policy distinguishes them; empty for a grant made without one.
+	SubjectType string `json:"subject_type,omitempty"`
 }
 
 // handleClientGrants serves /api/v2/client-grants.
@@ -136,4 +142,96 @@ func clientSubPath(path string) (clientID, sub string) {
 		return parts[0], parts[1]
 	}
 	return rest, ""
+}
+
+// handleClientGrant serves /api/v2/client-grants/{id}: a grant's scopes
+// change in place, and a grant is deleted on its own.
+func (s *Server) handleClientGrant(w http.ResponseWriter, r *http.Request) {
+	s.setCORS(w, r)
+	w.Header().Set("Content-Type", "application/json")
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v2/client-grants/"), "/")
+
+	switch r.Method {
+	case http.MethodPatch:
+		var patch struct {
+			Scope *[]string `json:"scope"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+			writeAuth0Error(w, http.StatusBadRequest, "invalid body")
+			return
+		}
+		s.mu.Lock()
+		g, ok := s.clientGrants[id]
+		if !ok {
+			s.mu.Unlock()
+			writeAuth0Error(w, http.StatusNotFound, "client grant not found")
+			return
+		}
+		if patch.Scope != nil {
+			g.Scope = append([]string{}, (*patch.Scope)...)
+		}
+		out := *g
+		s.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(out)
+	case http.MethodDelete:
+		s.mu.Lock()
+		_, ok := s.clientGrants[id]
+		delete(s.clientGrants, id)
+		s.mu.Unlock()
+		if !ok {
+			writeAuth0Error(w, http.StatusNotFound, "client grant not found")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case http.MethodOptions:
+		return
+	default:
+		writeAuth0Error(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+// registerCIMDClient registers a third-party client from its Client ID
+// Metadata Document URL. The mock does not fetch the document: the client is
+// named by the document's host until a PATCH names it, as the registry does.
+// A URL already registered is refused, so a consumer looks before it
+// registers.
+func (s *Server) registerCIMDClient(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ExternalClientID string `json:"external_client_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeAuth0Error(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	u, err := url.Parse(body.ExternalClientID)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path == "" || u.Path == "/" || u.Fragment != "" {
+		writeAuth0Error(w, http.StatusBadRequest, "external_client_id must be an https URL with a path")
+		return
+	}
+	thirdParty := false
+	client := config.Client{
+		Name:                      u.Host,
+		AppType:                   "native",
+		GrantTypes:                []string{"authorization_code", "refresh_token"},
+		IsFirstParty:              &thirdParty,
+		ExternalClientID:          body.ExternalClientID,
+		ExternalMetadataType:      "cimd",
+		ExternalMetadataCreatedBy: "admin",
+	}
+	s.mu.Lock()
+	for _, c := range s.clients {
+		if c.ExternalClientID == body.ExternalClientID {
+			s.mu.Unlock()
+			writeAuth0Error(w, http.StatusConflict, "a client is already registered from this document")
+			return
+		}
+	}
+	client.ClientID = s.generateID()
+	stored := client.Clone()
+	s.clients[stored.ClientID] = stored
+	out := *stored.Clone()
+	s.mu.Unlock()
+
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(out)
 }
