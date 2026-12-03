@@ -26,7 +26,7 @@ Full-featured OIDC provider mock with Auth0-compatible API for local development
 - User metadata updates (`/api/v2/users/:id`)
 - Passwordless user creation (`POST /api/v2/users`), lookup by email (`/api/v2/users-by-email`) and
   identity linking (`POST /api/v2/users/:id/identities`)
-- Organization membership and member roles
+- Organization membership and member roles: `/api/v2/organizations/:id/members/:user_id/roles` (list, assign, remove; one role per member)
 - Token exchange profiles (`/api/v2/token-exchange-profiles`), checkpoint-paginated; `include_totals` is refused as Auth0 refuses it
 - Log streams (`/api/v2/log-streams`), with delivery of sign-in and token exchange events to `http` streams
 - Self-Service SSO profiles and tickets (`/api/v2/self-service-profiles`), with a setup page
