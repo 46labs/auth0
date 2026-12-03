@@ -715,6 +715,8 @@ func (s *Server) handleOrganizationMemberRoles(w http.ResponseWriter, r *http.Re
 	memberID := parts[2]
 
 	switch r.Method {
+	case "GET":
+		s.listMemberRoles(w, r, orgID, memberID)
 	case "POST":
 		s.assignMemberRoles(w, r, orgID, memberID)
 	case "DELETE":
@@ -724,6 +726,45 @@ func (s *Server) handleOrganizationMemberRoles(w http.ResponseWriter, r *http.Re
 	default:
 		http.Error(w, `{"error":"method_not_allowed"}`, http.StatusMethodNotAllowed)
 	}
+}
+
+// listMemberRoles serves GET /api/v2/organizations/{id}/members/{user_id}/roles:
+// the roles a member holds in the organization, as {id, name, description},
+// paged like Auth0's other lists. The mock models one role per member, so the
+// list has at most one entry. An unknown organization or a user who is not a
+// member is a 404, as assigning a role to one is.
+func (s *Server) listMemberRoles(w http.ResponseWriter, r *http.Request, orgID, memberID string) {
+	s.mu.RLock()
+	if _, exists := s.organizations[orgID]; !exists {
+		s.mu.RUnlock()
+		writeAuth0Error(w, http.StatusNotFound, "No organization found by that id.")
+		return
+	}
+	role, member := "", false
+	for _, m := range s.members[orgID] {
+		if m.UserID == memberID {
+			role, member = m.Role, true
+			break
+		}
+	}
+	all := []map[string]any{}
+	if role != "" {
+		entry := map[string]any{"id": role, "name": role}
+		if id := s.roleIDByName(role); id != "" {
+			entry["id"] = id
+			if d := s.roles[id].Description; d != "" {
+				entry["description"] = d
+			}
+		}
+		all = append(all, entry)
+	}
+	s.mu.RUnlock()
+	if !member {
+		writeAuth0Error(w, http.StatusNotFound, "The user is not a member of the organization.")
+		return
+	}
+	lo, hi, window := paginate(r, len(all))
+	writeList(w, r, "roles", all[lo:hi], window, hi-lo)
 }
 
 func (s *Server) assignMemberRoles(w http.ResponseWriter, r *http.Request, orgID, memberID string) {
